@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { Suspense, useEffect, useMemo, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -10,7 +10,7 @@ import { Rocket, Plus, Trash2 } from "lucide-react"
 
 type DeployState = "idle" | "submitting" | "success" | "error"
 
-export default function LaunchRunPage() {
+export function LaunchRunPage() {
   const router = useRouter()
   const params = useSearchParams()
 
@@ -261,6 +261,14 @@ export default function LaunchRunPage() {
         </div>
       </div>
     </div>
+  )
+}
+
+export default function Page() {
+  return (
+    <Suspense fallback={<div className="p-6">Loading launch template...</div>}>
+      <LaunchRunPage />
+    </Suspense>
   )
 }
 
