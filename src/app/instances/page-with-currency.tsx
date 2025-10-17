@@ -288,9 +288,9 @@ export default function InstancesPage() {
       <div className="space-y-6">
         {/* 헤더 */}
         <div className="flex flex-col space-y-2">
-          <h1 className="text-3xl font-bold">GPU 인스턴스 비교</h1>
+          <h1 className="text-3xl font-bold">GPU 인스턴스 대시보드</h1>
           <p className="text-muted-foreground">
-            주요 클라우드 프로바이더의 GPU 인스턴스 가격을 실시간으로 비교하세요
+            주요 클라우드 프로바이더의 GPU 인스턴스 가격을 실시간으로 비교하고 바로 실행하세요
           </p>
         </div>
 

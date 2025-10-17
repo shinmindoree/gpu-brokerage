@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SimpleSelect, SimpleSelectItem } from "@/components/ui/simple-select"
 import { Input } from "@/components/ui/input"
-import { Search, Filter, ArrowUpDown, ExternalLink, Loader2, RefreshCw, CheckCircle, AlertTriangle, XCircle, Home, Lightbulb } from "lucide-react"
+import { Search, Filter, ArrowUpDown, ExternalLink, Loader2, RefreshCw, CheckCircle, AlertTriangle, XCircle, Home, Lightbulb, Rocket } from "lucide-react"
 import Link from "next/link"
 
 interface InstanceSpecs {
@@ -60,6 +60,7 @@ interface ApiResponse {
   filters: {
     providers: string[]
     regions: string[]
+    countries: string[]
     gpuModels: string[]
   }
   meta: {
@@ -83,6 +84,7 @@ interface ExchangeRateData {
 
 async function fetchInstances(params: {
   provider?: string
+  country?: string
   region?: string
   gpuModel?: string
   sortBy?: string
@@ -145,6 +147,7 @@ export default function InstancesPage() {
   const [error, setError] = useState<string | null>(null)
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedProvider, setSelectedProvider] = useState<string>('all')
+  const [selectedCountry, setSelectedCountry] = useState<string>('all')
   const [selectedRegion, setSelectedRegion] = useState<string>('all')
   const [selectedGpuModel, setSelectedGpuModel] = useState<string>('all')
   const [selectedAvailability, setSelectedAvailability] = useState<string>('all')
@@ -167,6 +170,7 @@ export default function InstancesPage() {
   // API 데이터에서 필터 옵션 추출
   const providers = apiData?.filters.providers || []
   const regions = apiData?.filters.regions || []
+  const countries = apiData?.filters.countries || []
   const gpuModels = apiData?.filters.gpuModels || []
   const allInstances = apiData?.instances || []
   const pagination = apiData?.pagination
@@ -225,6 +229,7 @@ export default function InstancesPage() {
         
         const data = await fetchInstances({
           provider: selectedProvider,
+          country: selectedCountry,
           region: selectedRegion,
           gpuModel: selectedGpuModel,
           sortBy: sortField,
@@ -243,7 +248,7 @@ export default function InstancesPage() {
     }
 
     loadInstances()
-  }, [selectedProvider, selectedRegion, selectedGpuModel, sortField, sortDirection, currentPage, searchTerm])
+  }, [selectedProvider, selectedCountry, selectedRegion, selectedGpuModel, sortField, sortDirection, currentPage, searchTerm])
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -325,11 +330,43 @@ export default function InstancesPage() {
     }
   }
 
+  // 리전 → 국가 매핑 (클라이언트용, 서버 로직과 유사)
+  const mapRegionToCountry = (provider: string, region: string) => {
+    const r = (region || '').toLowerCase()
+    if (r === 'global') return 'Global'
+    if (r.includes('korea') || r === 'ap-northeast-2' || r === 'asia-northeast3') return '대한민국'
+    if (r.includes('japan') || r === 'ap-northeast-1' || r === 'ap-northeast-3' || r === 'asia-northeast1') return '일본'
+    if (r.includes('singapore') || r === 'ap-southeast-1' || r === 'asia-southeast1') return '싱가포르'
+    if (r.includes('australia') || r === 'ap-southeast-2') return '호주'
+    if (r.includes('us') || r.includes('eastus') || r.includes('westus') || r.includes('centralus') || r.startsWith('us-')) return '미국'
+    if (r.includes('uk') || r.includes('uksouth') || r.includes('ukwest') || r === 'eu-west-2') return '영국'
+    if (r.includes('ireland') || r === 'eu-west-1') return '아일랜드'
+    if (r.includes('france') || r === 'eu-west-3') return '프랑스'
+    if (r.includes('germany') || r.includes('german') || r.startsWith('europe-west3')) return '독일'
+    if (r.includes('canada') || r.startsWith('ca-') || (!r.includes('northcentralus') && r.includes('canadacentral'))) return '캐나다'
+    if (r.includes('india') || r.includes('centralindia') || r.includes('southindia') || r === 'asia-south1') return '인도'
+    return '기타'
+  }
+
   const handleExternalLink = (provider: string, instanceName: string, region: string) => {
     const url = getInstanceDocumentationUrl(provider, instanceName, region)
     if (url !== '#') {
       window.open(url, '_blank', 'noopener,noreferrer')
     }
+  }
+
+  const handleQuickLaunch = (instance: InstanceData) => {
+    const params = new URLSearchParams({
+      provider: instance.provider,
+      region: instance.region,
+      instance: instance.instanceName,
+      gpuModel: instance.specs.gpuModel,
+      gpuCount: String(instance.specs.gpuCount),
+      pricePerHour: String(instance.pricePerHour),
+      pricePerGpu: String(instance.pricePerGpu),
+      currency: instance.currency || selectedCurrency
+    })
+    router.push(`/launch/run?${params.toString()}`)
   }
 
   const refreshExchangeRate = async () => {
@@ -344,39 +381,32 @@ export default function InstancesPage() {
     }
   }
 
-  // Azure 인스턴스의 용량 스코어 찾기
-  const getCapacityScore = (instance: InstanceData): CapacityScoreData | null => {
-    if (instance.provider !== 'AZURE') return null
-    
-    // 리전명은 이미 Azure 형식으로 오므로 그대로 사용
-    const azureRegion = instance.region.toLowerCase()
-    
-    // VM 크기는 이미 Standard_ 형식으로 오므로 그대로 사용
-    const vmSize = instance.instanceName
-    
-    
-    return capacityScores.find(score => 
-      score.region === azureRegion && score.vmSize === vmSize
-    ) || null
+  // 모킹 가용성 스코어(0~100)를 안정적으로 생성 (프로바이더/리전/인스턴스 조합 기반)
+  const getCapacityScore = (instance: InstanceData): CapacityScoreData => {
+    const key = `${instance.provider}|${instance.region}|${instance.instanceName}`
+    let hash = 0
+    for (let i = 0; i < key.length; i++) {
+      hash = (hash * 31 + key.charCodeAt(i)) | 0
+    }
+    const score = Math.abs(hash % 101) // 0~100
+    let label: 'AVAILABLE' | 'LIMITED' | 'UNAVAILABLE'
+    if (score >= 75) label = 'AVAILABLE'
+    else if (score >= 40) label = 'LIMITED'
+    else label = 'UNAVAILABLE'
+    return {
+      region: instance.region.toLowerCase(),
+      vmSize: instance.instanceName,
+      score,
+      label,
+      confidence: 1,
+      calculatedAt: new Date().toISOString()
+    }
   }
 
   // Availability 필터링된 인스턴스
   const instances = allInstances.filter(instance => {
     if (selectedAvailability === 'all') return true
-    
     const score = getCapacityScore(instance)
-    
-    // Azure가 아닌 경우
-    if (instance.provider !== 'AZURE') {
-      return selectedAvailability === 'na' // N/A 필터
-    }
-    
-    // 스코어가 없는 경우
-    if (!score) {
-      return selectedAvailability === 'unknown' // 미확인 필터
-    }
-    
-    // 스코어 기반 필터링
     switch (selectedAvailability) {
       case 'available':
         return score.label === 'AVAILABLE'
@@ -389,31 +419,9 @@ export default function InstancesPage() {
     }
   })
 
-  // Availability 뱃지 렌더링
+  // Availability 뱃지 렌더링 (모킹 스코어 기반, 전 프로바이더 공통)
   const renderAvailabilityBadge = (instance: InstanceData) => {
     const score = getCapacityScore(instance)
-    
-    // Azure가 아닌 경우 기본 표시
-    if (instance.provider !== 'AZURE') {
-      return (
-        <Badge variant="outline" className="text-xs">
-          <div className="w-2 h-2 bg-gray-400 rounded-full mr-1"></div>
-          N/A
-        </Badge>
-      )
-    }
-    
-    // 스코어가 없는 경우
-    if (!score) {
-      return (
-        <Badge variant="outline" className="text-xs">
-          <div className="w-2 h-2 bg-gray-400 rounded-full mr-1"></div>
-          미확인
-        </Badge>
-      )
-    }
-    
-    // 스코어 기반 분류
     switch (score.label) {
       case 'AVAILABLE':
         return (
@@ -437,12 +445,7 @@ export default function InstancesPage() {
           </Badge>
         )
       default:
-        return (
-          <Badge variant="outline" className="text-xs">
-            <div className="w-2 h-2 bg-gray-400 rounded-full mr-1"></div>
-            알 수 없음
-          </Badge>
-        )
+        return null
     }
   }
 
@@ -454,9 +457,9 @@ export default function InstancesPage() {
         {/* 헤더 */}
         <div className="flex items-center justify-between">
           <div className="flex flex-col space-y-2">
-            <h1 className="text-3xl font-bold">GPU 인스턴스 비교</h1>
+            <h1 className="text-3xl font-bold">Cloud GPU Marketplace</h1>
             <p className="text-muted-foreground">
-              주요 클라우드 프로바이더의 GPU 인스턴스 가격을 실시간으로 비교하세요
+              주요 클라우드 프로바이더의 GPU 인스턴스 가격,스펙,가용성을 실시간으로 확인하고 바로 실행하세요
             </p>
           </div>
           <Button asChild variant="outline">
@@ -500,6 +503,20 @@ export default function InstancesPage() {
                   <SimpleSelectItem value="all">전체</SimpleSelectItem>
                   {providers.map(provider => (
                     <SimpleSelectItem key={provider} value={provider}>{provider}</SimpleSelectItem>
+                  ))}
+                </SimpleSelect>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-sm font-medium">국가</label>
+                <SimpleSelect 
+                  value={selectedCountry} 
+                  onValueChange={(value) => { setSelectedCountry(value); setCurrentPage(1); }}
+                  placeholder="국가 선택"
+                >
+                  <SimpleSelectItem value="all">전체</SimpleSelectItem>
+                  {countries.map(country => (
+                    <SimpleSelectItem key={country} value={country}>{country}</SimpleSelectItem>
                   ))}
                 </SimpleSelect>
               </div>
@@ -560,26 +577,7 @@ export default function InstancesPage() {
                 </SimpleSelect>
               </div>
 
-              <div className="space-y-2">
-                <label className="text-sm font-medium">정렬</label>
-                <SimpleSelect 
-                  value={`${sortField}-${sortDirection}`} 
-                  onValueChange={(value) => {
-                    const [field, direction] = value.split('-') as [SortField, SortDirection]
-                    setSortField(field)
-                    setSortDirection(direction)
-                  }}
-                  placeholder="정렬 기준"
-                >
-                  <SimpleSelectItem value="pricePerGpu-asc">GPU당 가격 (낮음)</SimpleSelectItem>
-                  <SimpleSelectItem value="pricePerGpu-desc">GPU당 가격 (높음)</SimpleSelectItem>
-                  <SimpleSelectItem value="pricePerHour-asc">시간당 가격 (낮음)</SimpleSelectItem>
-                  <SimpleSelectItem value="pricePerHour-desc">시간당 가격 (높음)</SimpleSelectItem>
-                  <SimpleSelectItem value="gpuCount-desc">GPU 수 (많음)</SimpleSelectItem>
-                  <SimpleSelectItem value="vcpu-desc">vCPU (많음)</SimpleSelectItem>
-                  <SimpleSelectItem value="ramGB-desc">RAM (많음)</SimpleSelectItem>
-                </SimpleSelect>
-              </div>
+              {/* 정렬 메뉴 제거: 테이블 헤더 정렬만 사용 */}
             </div>
 
             {/* 환율 정보 */}
@@ -697,6 +695,7 @@ export default function InstancesPage() {
                   <TableRow>
                     <TableHead className="w-12">선택</TableHead>
                     <TableHead>프로바이더</TableHead>
+                    <TableHead>국가</TableHead>
                     <TableHead>리전</TableHead>
                     <TableHead>인스턴스 타입</TableHead>
                     <TableHead>GPU</TableHead>
@@ -721,8 +720,7 @@ export default function InstancesPage() {
                         {scoresLoading && <RefreshCw className="h-3 w-3 animate-spin ml-1" />}
                       </div>
                     </TableHead>
-                    <TableHead className="text-center">특성</TableHead>
-                    <TableHead className="text-center">추천</TableHead>
+                    <TableHead className="text-center">런칭</TableHead>
                     <TableHead className="w-12"></TableHead>
                   </TableRow>
                 </TableHeader>
@@ -741,6 +739,9 @@ export default function InstancesPage() {
                         <Badge className={getProviderColor(instance.provider)}>
                           {instance.provider}
                         </Badge>
+                      </TableCell>
+                      <TableCell className="text-sm text-muted-foreground">
+                        {mapRegionToCountry(instance.provider, instance.region)}
                       </TableCell>
                       <TableCell className="text-sm text-muted-foreground">
                         {instance.region}
@@ -772,40 +773,15 @@ export default function InstancesPage() {
                       <TableCell className="text-center">
                         {renderAvailabilityBadge(instance)}
                       </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap gap-1">
-                          <Badge variant="secondary" className="text-xs">
-                            {instance.specs.interconnect}
-                          </Badge>
-                          {instance.specs.nvlinkSupport && (
-                            <Badge variant="outline" className="text-xs">
-                              NVLink
-                            </Badge>
-                          )}
-                          {instance.specs.migSupport && (
-                            <Badge variant="outline" className="text-xs">
-                              MIG
-                            </Badge>
-                          )}
-                        </div>
-                      </TableCell>
                       <TableCell className="text-center">
-                        {instance.provider === 'AZURE' ? (
-                          <Button 
-                            asChild
-                            variant="ghost" 
-                            size="sm"
-                            title="대체 리전/VM 추천받기"
-                          >
-                            <Link 
-                              href={`/recommendations/azure?region=${encodeURIComponent(instance.region)}&vmSize=${encodeURIComponent(instance.instanceName)}`}
-                            >
-                              <Lightbulb className="h-4 w-4" />
-                            </Link>
-                          </Button>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">N/A</span>
-                        )}
+                        <Button 
+                          size="sm"
+                          onClick={() => handleQuickLaunch(instance)}
+                          title="빠른 런칭"
+                        >
+                          <Rocket className="h-4 w-4 mr-1" />
+                          실행
+                        </Button>
                       </TableCell>
                       <TableCell>
                         <Button 
